@@ -285,6 +285,18 @@ Messages sent by the server:
 
       {"device": "motor1", "signal": "motor1_user_readback", "connected": false, ...}
 
+- progress of ``set`` operations. If the status object returned by ``device.set()`` supports
+  ``watch()`` (e.g. motors), the watcher updates are streamed while the operation is in progress
+  (at most 5 updates per second, the final update is always sent), followed by the completion
+  message. The messages are sent before the reply to the ``set`` request and have the same format
+  as ``device_progress`` messages published by Queue Server::
+
+      {"time": 1760870000.0, "msg": {"device_progress": {"name": "sim_stage_async-x",
+       "current": 0.5, "initial": 0.0, "target": 1.0, "unit": "mm", "precision": null,
+       "fraction": null, "time_elapsed": 0.5, "time_remaining": null, "done": false}}}
+
+      {"time": 1760870001.0, "msg": {"device_progress": {"completed": true}}}
+
 - replies to requests::
 
       {"message": "Subscribed to device det1"}

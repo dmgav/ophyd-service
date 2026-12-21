@@ -12,6 +12,7 @@ from packaging import version
 
 from ..resources import SERVER_RESOURCES as SR
 from ..service.device_registry import DeviceAccessType
+from ..service.progress_streaming import StatusProgressStreamer
 from ..service.service_utils import run_in_bluesky_loop
 from ..settings import get_settings
 from ..utils import get_api_access_manager, get_current_username, get_resource_access_manager
@@ -285,7 +286,9 @@ async def websocket_endpoint(websocket: WebSocket, *, user_group, read_only=Fals
                     callback = get_callbackReadingAsync(device_name, device_name_top, device)
 
                     async def subscribe():
-                        device.subscribe(callback)
+                        # 'subscribe()' was renamed to 'subscribe_reading()' in ophyd-async 0.23
+                        subscribe_method = getattr(device, "subscribe_reading", None) or device.subscribe
+                        subscribe_method(callback)
 
                     await run_in_bluesky_loop(subscribe())
                     # ophyd-async unsubscribes by callback reference, so the callback is saved as 'cid'
@@ -571,6 +574,22 @@ async def websocket_endpoint(websocket: WebSocket, *, user_group, read_only=Fals
                 return
 
         async def run_set():
+            # Watcher updates may be produced in other threads or in the Bluesky loop, so they are
+            #   passed to the websocket through the queue to preserve their order.
+            progress_queue = asyncio.Queue()
+            progress_streamer = StatusProgressStreamer(
+                lambda msg: loop.call_soon_threadsafe(progress_queue.put_nowait, msg)
+            )
+
+            async def forward_progress():
+                while (msg := await progress_queue.get()) is not None:
+                    try:
+                        await websocket.send_json(msg)
+                    except Exception as ex:
+                        logger.debug(f"Failed to send progress update for {device_name!r}: {ex}")
+
+            forward_task = asyncio.create_task(forward_progress())
+
             try:
                 # ophyd-async has no 'put()', so 'set()' is used for values of all types
                 if isinstance(value, str) and not is_async(device_name):
@@ -578,10 +597,16 @@ async def websocket_endpoint(websocket: WebSocket, *, user_group, read_only=Fals
                         device_name, device, value, timeout=timeout, use_complete=True
                     )
                 else:
-                    await SR.device_control.device_set_handler(device_name, device, value, timeout=timeout)
+                    await SR.device_control.device_set_handler(
+                        device_name, device, value, timeout=timeout, progress_streamer=progress_streamer
+                    )
                 response = {"message": f"Successfully set {device_name} to {value}"}
             except Exception as error:
                 response = {"error": f"Failed to set value of {device_name} to {value}: {str(error)}"}
+            finally:
+                progress_streamer.close()
+                loop.call_soon_threadsafe(progress_queue.put_nowait, None)
+                await forward_task
             try:
                 await websocket.send_json(response)
             except Exception as ex:
