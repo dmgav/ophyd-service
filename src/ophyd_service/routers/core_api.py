@@ -88,6 +88,49 @@ async def device_read_handler(
     }
 
 
+class DeviceStopParams(pydantic.BaseModel):
+    success: bool = False
+
+
+@router.post("/device/stop/{device_name:path}")
+async def device_stop_handler(
+    device_name: str,
+    params: DeviceStopParams | None = None,
+    principal=Security(get_current_principal, scopes=["write:devices"]),
+    settings: BaseSettings = Depends(get_settings),
+    api_access_manager=Depends(get_api_access_manager),
+    resource_access_manager=Depends(get_resource_access_manager),
+):
+    """
+    Stop the device by calling its ``stop()`` method. The name may contain slashes.
+    The optional request body ``{"success": <bool>}`` is passed to ``stop()``.
+    """
+    username = get_current_username(principal=principal, settings=settings, api_access_manager=api_access_manager)[
+        0
+    ]
+    user_group = resource_access_manager.get_resource_group(username)
+    device_name = device_name.replace("/", ".")
+    success = params.success if params else False
+    logger.info(
+        "Device stop requested by user '%s' in resource group '%s' for device '%s'.",
+        username,
+        user_group,
+        device_name,
+    )
+
+    result = await SR.device_control.device_stop_handler(
+        device_name=device_name, user_group=user_group, success=success
+    )
+
+    return {
+        "success": result["success"],
+        "err_msg": result["err_msg"],
+        "method": "stop",
+        "device_name": device_name,
+        "value": result["result"],
+    }
+
+
 # WebSocket close codes.  4001 = invalid token, 4401 = auth required
 # (RFC 6455 leaves 4000-4999 for application use).
 _WS_CLOSE_INVALID_TOKEN = 4001
