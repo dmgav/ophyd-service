@@ -624,3 +624,76 @@ def test_finch_set_03(fastapi_server, ws_client, subscribe_name, set_name, updat
     assert not _has_message(f"Successfully set {set_name} to {value1}")(ws_client.get_messages())
 
     _unsubscribe(ws_client, subscribe_name)
+
+
+def _progress_messages(messages):
+    """
+    Select 'device_progress' messages (the format is the same as for Queue Server).
+    """
+    return [
+        _["msg"]["device_progress"]
+        for _ in messages
+        if isinstance(_, dict) and isinstance(_.get("msg"), dict) and "device_progress" in _["msg"]
+    ]
+
+
+# fmt: off
+@pytest.mark.parametrize("subscribe_name, set_name, progress_name", [
+    ("motor_slow", "motor_slow", "motor_slow"),  # Ophyd
+    ("sim_stage_async", "sim_stage_async.x", "sim_stage_async-x"),  # ophyd-async
+])
+# fmt: on
+def test_finch_set_progress_01(fastapi_server, ws_client, subscribe_name, set_name, progress_name):
+    """
+    Watcher updates of the status object returned by 'set' are streamed to the client before
+    the result of the operation in the same format as 'device_progress' messages of Queue Server.
+    """
+    value1, value2, timeout = 0.0, 1.0, 10
+
+    ws_client.connect(endpoint=_WRITE_ENDPOINT)
+    _subscribe(ws_client, subscribe_name)
+    _set(ws_client, set_name, value1, timeout=timeout)
+    ws_client.clear_messages()
+
+    _set(ws_client, set_name, value2, timeout=timeout)
+    messages = ws_client.get_messages()
+
+    progress_msgs = [_ for _ in messages if isinstance(_, dict) and "device_progress" in _.get("msg", {})]
+    assert all(isinstance(_["time"], float) for _ in progress_msgs), progress_msgs
+
+    progress = _progress_messages(messages)
+    assert progress[-1] == {"completed": True}, progress
+    updates = progress[:-1]
+    assert updates, progress
+    keys = {"name", "current", "initial", "target", "unit", "precision", "fraction"}
+    keys |= {"time_elapsed", "time_remaining", "done"}
+    assert all(set(_) == keys for _ in updates), updates
+    assert all(_["name"] == progress_name for _ in updates), updates
+    assert any(_["done"] is True and _["current"] == value2 and _["target"] == value2 for _ in updates), updates
+
+    # Progress messages are sent before the result of the operation
+    success_msg = f"Successfully set {set_name} to {value2}"
+    n_success = next(n for n, _ in enumerate(messages) if isinstance(_, dict) and _.get("message") == success_msg)
+    assert messages.index(progress_msgs[-1]) < n_success, messages
+
+    _unsubscribe(ws_client, subscribe_name)
+
+
+# fmt: off
+@pytest.mark.parametrize("device_name", [
+    "signal_float",  # Ophyd
+    "simple_async_device.value_float",  # ophyd-async
+])
+# fmt: on
+def test_finch_set_progress_02(fastapi_server, ws_client, device_name):
+    """
+    No progress messages are sent if the status object returned by 'set' does not support 'watch()'.
+    """
+    ws_client.connect(endpoint=_WRITE_ENDPOINT)
+    _subscribe(ws_client, device_name)
+    ws_client.clear_messages()
+
+    _set(ws_client, device_name, 1.5, timeout=5)
+    assert _progress_messages(ws_client.get_messages()) == [], ws_client.get_messages()
+
+    _unsubscribe(ws_client, device_name)

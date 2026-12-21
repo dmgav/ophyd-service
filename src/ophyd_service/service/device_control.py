@@ -5,6 +5,7 @@ import json
 import logging
 import re
 
+from ophyd_async.core import Device as AsyncDevice
 from ophyd_async.core import SignalW
 
 from .device_registry import DeviceAccessType, DeviceRegistry
@@ -194,7 +195,7 @@ class DeviceControl:
 
             await asyncio.to_thread(put_method, value, timeout=timeout, **kwargs)
 
-    async def device_set_handler(self, device_name, device, value, *, timeout=None):
+    async def device_set_handler(self, device_name, device, value, *, timeout=None, progress_streamer=None):
         """
         Call ``set()`` method of the device and wait for the returned status object to complete.
         For Ophyd devices, ``set()`` is called in a separate thread. For ophyd-async devices,
@@ -212,22 +213,32 @@ class DeviceControl:
         timeout: float or None
             Maximum time to wait for the status object to complete. If ``None``, the default
             timeout is used.
+        progress_streamer: StatusProgressStreamer or None
+            If not ``None``, watcher updates of the status object returned by ``set()`` (if the status
+            object supports ``watch()``) are streamed using the streamer.
         """
         logger.debug("Setting value %r of the device '%s' (set) ...", value, device_name)
 
         if timeout is None:
             timeout = self._timeout_default
 
+        def _watch(status):
+            if progress_streamer is not None:
+                progress_streamer.watch(status)
+
         with self._device_busy(device_name):
             set_method = getattr(device, "set", None)
             if not callable(set_method):
                 raise RuntimeError(f"Device {device_name!r} does not support 'set' operation")
 
-            # ophyd-async wraps the coroutine 'set' with 'AsyncStatus.wrap', so check the unwrapped function.
-            if inspect.iscoroutinefunction(inspect.unwrap(set_method)):
+            # 'set()' of ophyd-async devices may be a coroutine function, a function wrapped with
+            #   'AsyncStatus.wrap' or a function returning a status object created in the running loop.
+            if isinstance(device, AsyncDevice) or inspect.iscoroutinefunction(inspect.unwrap(set_method)):
 
                 async def _set_async():
-                    await set_method(value)
+                    status = set_method(value)
+                    _watch(status)
+                    await status
 
                 status = run_in_bluesky_loop(_set_async())
                 try:
@@ -237,6 +248,8 @@ class DeviceControl:
             else:
 
                 def _set():
-                    set_method(value).wait(timeout=timeout)
+                    status = set_method(value)
+                    _watch(status)
+                    status.wait(timeout=timeout)
 
                 await asyncio.to_thread(_set)
