@@ -191,8 +191,12 @@ Core API
 
     - ``read`` -- result of ``device.read()`` (readable devices only);
     - ``describe`` -- result of ``device.describe()`` (readable devices only);
+    - ``read_configuration`` -- result of ``device.read_configuration()`` (configurable devices only);
+    - ``describe_configuration`` -- result of ``device.describe_configuration()``
+      (configurable devices only);
     - ``get`` -- result of ``device.get()`` (``get_value()`` for ophyd-async signals);
-    - ``properties`` -- device properties stored in the device registry;
+    - ``properties`` -- device properties stored in the device registry (including
+      ``is_readable``, ``is_movable``, ``is_stoppable``, ``is_configurable`` etc.);
     - ``permissions`` -- permissions of the user group for the device
       (``{"read": ..., "write_idle": ..., "write_always": ...}``).
 
@@ -203,6 +207,21 @@ Core API
     Example::
 
         http GET http://localhost:60620/api/v1/device/permissions/motor1 'Authorization: ApiKey a'
+        http GET http://localhost:60620/api/v1/device/read_configuration/motor1 'Authorization: ApiKey a'
+
+``POST /api/v1/device/stop/{device_name}`` (scope ``write:devices``)
+    Stop the device by calling ``device.stop(success=...)`` (stoppable devices only). The user group
+    must have write access to the device (``write_idle`` or ``write_always``). The device may be
+    stopped while the ``set`` operation is in progress. The optional request body
+    ``{"success": <bool>}`` (default ``false``) is passed to ``stop()``.
+
+    Response::
+
+        {"success": true, "err_msg": "", "method": "stop", "device_name": "motor1", "value": null}
+
+    Example::
+
+        http POST http://localhost:60620/api/v1/device/stop/sim_stage_async/x 'Authorization: ApiKey a'
 
 ``/api/v1/monitor/ws`` (websocket, scope ``read:devices``)
     Experimental. The server sends heartbeat messages once per second::

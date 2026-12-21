@@ -70,14 +70,17 @@ _NOT_READABLE_DEVICES = ["flyer1", "trivial_flyer"]
     }),
     ("motor1", {
         "is_async": False, "is_readable": True, "is_movable": True, "classname": "SynAxis", "name": "motor1",
+        "is_stoppable": True, "is_configurable": True,
     }),
     # ophyd-async
     ("simple_async_device", {
         "is_async": True, "is_readable": True, "classname": "SimpleAsyncDevice", "name": "simple_async_device",
+        "is_stoppable": False, "is_configurable": True,
     }),
     ("simple_async_device/value_float", {
         "is_async": True, "is_readable": True, "is_movable": True, "is_subscribable": True,
         "classname": "SignalRW", "name": "simple_async_device-value_float",
+        "is_stoppable": False, "is_configurable": False,
     }),
     ("simple_async_device/value_ro", {
         "is_async": True, "is_readable": True, "is_movable": False, "is_subscribable": True,
@@ -385,6 +388,106 @@ def test_device_get_05_disconnected(fastapi_server, device_name):
     'get' fails for Ophyd and ophyd-async signals that are not connected.
     """
     _check_error("get", device_name, "not connected")
+
+
+# =======================================================================================
+#                       Methods 'read_configuration' and 'describe_configuration'
+
+
+# fmt: off
+@pytest.mark.parametrize("device_name, keys", [
+    # Ophyd
+    ("motor1", ["motor1_velocity", "motor1_acceleration"]),
+    ("signal_float", ["signal_float"]),
+    # ophyd-async
+    ("simple_async_device", ["simple_async_device-value_int", "simple_async_device-mode"]),
+])
+# fmt: on
+@pytest.mark.parametrize("method", ["read_configuration", "describe_configuration"])
+def test_device_configuration_01(fastapi_server, method, device_name, keys):
+    """
+    'read_configuration' and 'describe_configuration' return configuration readings and descriptions
+    of Ophyd and ophyd-async devices.
+    """
+    resp = _device_info(method, device_name)
+    assert resp["success"] is True, resp
+    assert resp["err_msg"] == "", resp
+
+    value = resp["value"]
+    assert set(keys).issubset(value), value
+    expected_keys = {"value", "timestamp"} if method == "read_configuration" else {"dtype", "source"}
+    for key in keys:
+        assert set(value[key]).issuperset(expected_keys), value[key]
+
+
+@pytest.mark.parametrize("method", ["read_configuration", "describe_configuration"])
+@pytest.mark.parametrize("device_name, err_msg", _NAME_ERRORS + _ACCESS_ERRORS)
+def test_device_configuration_02_errors(fastapi_server, method, device_name, err_msg):
+    """
+    Configuration methods fail for devices that do not exist, have invalid names or can not be read.
+    """
+    _check_error(method, device_name, err_msg)
+
+
+@pytest.mark.parametrize("method", ["read_configuration", "describe_configuration"])
+def test_device_configuration_03_not_configurable(fastapi_server, method):
+    """
+    Configuration methods are not supported for devices that are not configurable (ophyd-async signals).
+    """
+    device_name = "simple_async_device.value_float"
+    resp = _device_info("properties", device_name)
+    assert resp["value"]["is_configurable"] is False, resp
+    _check_error(method, device_name, f"Method {method!r} is not supported for the device {device_name!r}")
+
+
+# =======================================================================================
+#                               Method 'stop'
+
+
+def _device_stop(device_name, **kwargs):
+    resp = request_to_json("post", f"/v1/device/stop/{device_name}", **kwargs)
+    assert resp["method"] == "stop", resp
+    assert resp["device_name"] == device_name.replace("/", "."), resp
+    assert resp["value"] is None, resp
+    return resp
+
+
+# fmt: off
+@pytest.mark.parametrize("device_name, json", [
+    ("motor1", None),  # Ophyd
+    ("motor1", {"success": True}),
+    ("sim_stage_async/x", None),  # ophyd-async
+    ("sim_stage_async.x", {"success": True}),
+])
+# fmt: on
+def test_device_stop_01(fastapi_server, device_name, json):
+    """
+    'stop' stops Ophyd and ophyd-async devices.
+    """
+    resp = _device_info("properties", device_name)
+    assert resp["value"]["is_stoppable"] is True, resp
+
+    resp = _device_stop(device_name, json=json)
+    assert resp["success"] is True, resp
+    assert resp["err_msg"] == "", resp
+
+
+# fmt: off
+@pytest.mark.parametrize("device_name, err_msg", _NAME_ERRORS + [
+    ("motor_no_write", "Write access to device 'motor_no_write' is not allowed for user group 'primary'"),
+    ("forbidden_motor", "Write access to device 'forbidden_motor' is not allowed for user group 'primary'"),
+    ("motor1/readback", "Method 'stop' is not supported for the device 'motor1.readback'"),
+    ("simple_async_device", "Method 'stop' is not supported for the device 'simple_async_device'"),
+])
+# fmt: on
+def test_device_stop_02_errors(fastapi_server, device_name, err_msg):
+    """
+    'stop' fails for devices that do not exist, have invalid names, can not be written by the user group
+    or are not stoppable.
+    """
+    resp = _device_stop(device_name)
+    assert resp["success"] is False, resp
+    assert err_msg in resp["err_msg"], resp
 
 
 # =======================================================================================

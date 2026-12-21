@@ -97,7 +97,7 @@ class DeviceControl:
             if not isinstance(device_name, str) or not _device_name_pattern.fullmatch(device_name):
                 raise ValueError(f"Invalid device name: {device_name!r}")
 
-            supported_methods = ("read", "describe", "get")
+            supported_methods = ("read", "describe", "read_configuration", "describe_configuration", "get")
             if method not in supported_methods:
                 raise ValueError(f"Unsupported method {method!r}. Supported methods: {supported_methods}")
 
@@ -113,21 +113,23 @@ class DeviceControl:
                         f"Object {device_name!r} has no attribute {_attr!r}. Method {method!r} is not supported"
                     )
 
+            # Methods of the 'Readable' and 'Configurable' protocols and the property enabling each method
+            protocol_methods = {
+                "read": "is_readable",
+                "describe": "is_readable",
+                "read_configuration": "is_configurable",
+                "describe_configuration": "is_configurable",
+            }
+
             read_task = None
-            if method == "read":
-                if not device_properties.get("is_readable", False):
+            if method in protocol_methods:
+                if not device_properties.get(protocol_methods[method], False):
                     raise RuntimeError(f"Method {method!r} is not supported for the device {device_name!r}")
-                if inspect.iscoroutinefunction(device_obj.read):
-                    read_task = run_in_bluesky_loop(device_obj.read())
+                device_method = getattr(device_obj, method)
+                if inspect.iscoroutinefunction(device_method):
+                    read_task = run_in_bluesky_loop(device_method())
                 else:
-                    read_task = asyncio.to_thread(device_obj.read)
-            elif method == "describe":
-                if not device_properties.get("is_readable", False):
-                    raise RuntimeError(f"Method {method!r} is not supported for the device {device_name!r}")
-                if inspect.iscoroutinefunction(device_obj.describe):
-                    read_task = run_in_bluesky_loop(device_obj.describe())
-                else:
-                    read_task = asyncio.to_thread(device_obj.describe)
+                    read_task = asyncio.to_thread(device_method)
             elif method == "get":
                 if inspect.iscoroutinefunction(device_obj.read):
                     _check_method("get_value")
@@ -149,6 +151,61 @@ class DeviceControl:
             success, err_msg = False, f"Error: {ex}"
 
         return {"success": success, "err_msg": err_msg, "result": value}
+
+    async def device_stop_handler(self, device_name, user_group, *, success=False):
+        """
+        Stop the device with the name ``device_name`` by calling its ``stop()`` method. The user group
+        must have write access to the device. The device may be stopped while ``set`` or ``put``
+        operation is in progress.
+
+        Parameters
+        ----------
+        device_name: str
+            Full device name, e.g. ``'device.component.subcomponent'``.
+        user_group: str
+            Name of the user group.
+        success: bool
+            Passed to ``stop()``: ``True`` if the device is stopped as expected, ``False``
+            if the device is stopped due to an error or user intervention.
+        """
+        logger.debug("Stopping the device '%s' ...", device_name)
+
+        is_success, err_msg = False, ""
+        try:
+            if not isinstance(device_name, str) or not _device_name_pattern.fullmatch(device_name):
+                raise ValueError(f"Invalid device name: {device_name!r}")
+            if not isinstance(success, bool):
+                raise ValueError(f"Parameter 'success' must be boolean: {success!r}")
+
+            permissions = self._device_registry.get_device_permissions(device_name, user_group=user_group)
+            write_access = (DeviceAccessType.WRITE_IDLE, DeviceAccessType.WRITE_ALWAYS)
+            if not any(permissions[_.value] for _ in write_access):
+                raise RuntimeError(
+                    f"Write access to device {device_name!r} is not allowed for user group {user_group!r}"
+                )
+
+            device_obj, device_properties = self._device_registry.get_device(
+                device_name, user_group=user_group, access_type=DeviceAccessType.INFO
+            )
+            if not device_properties.get("is_stoppable", False):
+                raise RuntimeError(f"Method 'stop' is not supported for the device {device_name!r}")
+
+            stop_method = device_obj.stop
+            if inspect.iscoroutinefunction(inspect.unwrap(stop_method)):
+
+                async def _stop_async():
+                    await stop_method(success=success)
+
+                await run_in_bluesky_loop(_stop_async())
+            else:
+                await asyncio.to_thread(stop_method, success=success)
+
+            is_success, err_msg = True, ""
+
+        except Exception as ex:
+            is_success, err_msg = False, f"Error: {ex}"
+
+        return {"success": is_success, "err_msg": err_msg, "result": None}
 
     async def device_put_handler(self, device_name, device, value, *, timeout=None, use_complete=False):
         """
